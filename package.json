@@ -1,0 +1,22 @@
+{
+  "name": "tgthr-ide",
+  "version": "0.34.4",
+  "description": "Terminal installer for TGTHR IDE",
+  "homepage": "https://tgthrapp.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sychurchilly/tgthr-releases.git"
+  },
+  "bin": {
+    "tgthr-ide": "./bin/install.js",
+    "tgthr-releases": "./bin/install.js"
+  },
+  "files": [
+    "bin/install.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED"
+}
