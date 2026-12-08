@@ -13,17 +13,17 @@
   "homepage": "https://tgthrapp.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sychurchilly/tgthr-releases.git"
+    "url": "git+https://github.com/sychurchilly/tgthr-releases.git"
   },
   "bin": {
-    "tgthr": "./bin/install.js"
+    "tgthr": "cli.js"
   },
   "scripts": {
-    "postinstall": "node ./bin/postinstall.js"
+    "postinstall": "node postinstall.js"
   },
   "files": [
-    "bin/install.js",
-    "bin/postinstall.js",
+    "cli.js",
+    "postinstall.js",
     "README.md"
   ],
   "engines": {

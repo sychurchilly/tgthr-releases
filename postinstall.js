@@ -13,7 +13,7 @@ if (!isGlobal || isNpx || process.env.CI || process.env.TGTHR_SKIP_POSTINSTALL) 
   process.exit(0);
 }
 
-const { runInstaller } = require('./install');
+const { runInstaller } = require('./cli');
 runInstaller().catch((err) => {
   console.error('Run `tgthr install` to finish installing TGTHR IDE:', err && err.message ? err.message : err);
 });

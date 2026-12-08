@@ -19,7 +19,7 @@ const args = process.argv.slice(2);
 const DRY_RUN = Boolean(process.env.TGTHR_INSTALL_DRYRUN || args.includes('--dry-run'));
 
 if (args.includes('--version') || args.includes('-v')) {
-  console.log(require('../package.json').version);
+  console.log(require('./package.json').version);
   process.exit(0);
 }
 
