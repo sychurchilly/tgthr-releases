@@ -1,7 +1,15 @@
 {
   "name": "tgthr",
   "version": "0.34.4",
-  "description": "Official terminal installer for TGTHR IDE (https://tgthrapp.com)",
+  "description": "Install and launch TGTHR IDE from your terminal (https://tgthrapp.com)",
+  "keywords": [
+    "tgthr",
+    "ide",
+    "editor",
+    "code-editor",
+    "monaco",
+    "ai"
+  ],
   "homepage": "https://tgthrapp.com",
   "repository": {
     "type": "git",
@@ -10,8 +18,12 @@
   "bin": {
     "tgthr": "./bin/install.js"
   },
+  "scripts": {
+    "postinstall": "node ./bin/postinstall.js"
+  },
   "files": [
     "bin/install.js",
+    "bin/postinstall.js",
     "README.md"
   ],
   "engines": {

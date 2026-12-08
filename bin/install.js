@@ -1,19 +1,64 @@
 #!/usr/bin/env node
 'use strict';
 
-// Cross-platform terminal installer for TGTHR IDE (npx github:sychurchilly/tgthr-releases).
-// Detects real OS & CPU architecture, downloads the newest verified release binary, checks its
-// SHA-256 digest, and runs the platform installer.
+// Official TGTHR CLI (`npx tgthr` and `npm i -g tgthr`).
+// - `npx tgthr` or `tgthr install` / `tgthr update`: downloads the newest verified TGTHR IDE
+//   release for this OS & CPU, verifies its SHA-256 checksum, and installs it.
+// - When installed globally (`npm i -g tgthr`), `tgthr <folder>` (e.g. `tgthr .`) opens that
+//   project in TGTHR IDE if TGTHR is already installed, or installs TGTHR first if not found.
 
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 
 const REPO = 'sychurchilly/tgthr-releases';
-const DRY_RUN = Boolean(process.env.TGTHR_INSTALL_DRYRUN || process.argv.includes('--dry-run'));
+const args = process.argv.slice(2);
+const DRY_RUN = Boolean(process.env.TGTHR_INSTALL_DRYRUN || args.includes('--dry-run'));
+
+if (args.includes('--version') || args.includes('-v')) {
+  console.log(require('../package.json').version);
+  process.exit(0);
+}
+
+if (args.includes('--help') || args.includes('-h')) {
+  console.log([
+    'TGTHR IDE — https://tgthrapp.com',
+    '',
+    'Usage:',
+    '  npx tgthr              Download, verify, and install TGTHR IDE',
+    '  npm i -g tgthr         Install TGTHR IDE + add `tgthr` command to PATH',
+    '  tgthr .                Open current folder in TGTHR IDE',
+    '  tgthr install          Download and install the newest TGTHR release',
+  ].join('\n'));
+  process.exit(0);
+}
+
+function findInstalledApp() {
+  if (process.platform === 'win32') {
+    const candidates = [
+      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'TGTHR', 'TGTHR.exe'),
+      path.join(process.env.ProgramFiles || '', 'TGTHR', 'TGTHR.exe'),
+    ];
+    for (const c of candidates) {
+      if (c && fs.existsSync(c)) return c;
+    }
+  } else if (process.platform === 'darwin') {
+    const candidates = [
+      '/Applications/TGTHR.app/Contents/MacOS/TGTHR',
+      path.join(os.homedir(), 'Applications', 'TGTHR.app', 'Contents', 'MacOS', 'TGTHR'),
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
+  } else if (process.platform === 'linux') {
+    const p = path.join(os.homedir(), '.local', 'bin', 'TGTHR.AppImage');
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
 
 function fail(msg) {
   console.error(`TGTHR was not installed: ${msg}`);
@@ -25,7 +70,6 @@ function detectTargetSuffix() {
   let arch = process.env.TGTHR_INSTALL_ARCH || process.arch;
 
   if (plat === 'win32') {
-    // An x64 Node process on Windows Arm64 reports x64 unless we check native env/registry.
     const nativeEnv = String(process.env.PROCESSOR_ARCHITEW6432 || process.env.PROCESSOR_ARCHITECTURE || '').toUpperCase();
     if (nativeEnv === 'ARM64') arch = 'arm64';
     if (arch === 'arm64') return '-win-arm64.exe';
@@ -58,7 +102,7 @@ function getJson(url) {
         url,
         {
           headers: {
-            'User-Agent': 'tgthr-npx-installer',
+            'User-Agent': 'tgthr-cli',
             Accept: 'application/vnd.github+json',
           },
         },
@@ -71,9 +115,7 @@ function getJson(url) {
           res.setEncoding('utf8');
           res.on('data', (c) => (raw += c));
           res.on('end', () => {
-            if (res.statusCode !== 200) {
-              return reject(new Error(`HTTP ${res.statusCode}`));
-            }
+            if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
             try {
               resolve(JSON.parse(raw));
             } catch (e) {
@@ -90,7 +132,7 @@ function downloadFile(url, dest, expectedSize) {
   return new Promise((resolve, reject) => {
     const request = (targetUrl) => {
       https
-        .get(targetUrl, { headers: { 'User-Agent': 'tgthr-npx-installer' } }, (res) => {
+        .get(targetUrl, { headers: { 'User-Agent': 'tgthr-cli' } }, (res) => {
           if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
             res.resume();
             return request(res.headers.location);
@@ -136,7 +178,7 @@ function sha256File(filePath) {
   });
 }
 
-(async () => {
+async function runInstaller() {
   const suffix = detectTargetSuffix();
   console.log('Looking for the newest TGTHR release...');
   let release;
@@ -151,7 +193,7 @@ function sha256File(filePath) {
     fail(`Release ${release.tag_name || 'latest'} has no installer matching ${suffix}.`);
   }
 
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tgthr-npx-'));
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tgthr-cli-'));
   const filePath = path.join(workDir, asset.name);
 
   try {
@@ -179,8 +221,6 @@ function sha256File(filePath) {
       if (r.status === 0) console.log('Done. TGTHR is in the Start menu.');
       else console.log('Installer closed before finishing.');
     } else if (process.platform === 'darwin') {
-      const shScript = path.join(workDir, 'install.sh');
-      // Mount DMG and copy TGTHR.app to /Applications
       const attach = execFileSync('hdiutil', ['attach', filePath, '-nobrowse', '-readonly'], { encoding: 'utf8' });
       const volLine = attach.split('\n').find((l) => l.includes('/Volumes/'));
       const mounted = volLine ? volLine.split('\t').pop().trim() : '';
@@ -217,4 +257,24 @@ function sha256File(filePath) {
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
-})();
+}
+
+module.exports = { runInstaller, findInstalledApp };
+
+if (require.main === module) {
+  const explicitInstall = args[0] === 'install' || args[0] === 'update' || DRY_RUN;
+  const targetPathArg = !explicitInstall && args.find((a) => !a.startsWith('-'));
+
+  // If user passed a folder path (e.g. `tgthr .`) and TGTHR is already installed, launch it!
+  if (targetPathArg) {
+    const exe = findInstalledApp();
+    if (exe) {
+      const resolved = path.resolve(targetPathArg);
+      const child = spawn(exe, [resolved], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.unref();
+      process.exit(0);
+    }
+  }
+
+  runInstaller().catch((err) => fail(err.message || String(err)));
+}

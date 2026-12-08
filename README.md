@@ -1,24 +1,24 @@
-# TGTHR IDE — Official Releases
+# TGTHR IDE
 
-Official desktop installers for **TGTHR IDE** ([tgthrapp.com](https://tgthrapp.com)).
+Official terminal installer and launcher for **TGTHR IDE** ([tgthrapp.com](https://tgthrapp.com)).
 
-## Terminal Install
+## Install
 
-### Windows (PowerShell)
-```powershell
-irm https://tgthrapp.com/install.ps1 | iex
+### `npx` (one-shot install)
+```sh
+npx tgthr
 ```
 
-### macOS & Linux
+### `npm` (installs TGTHR IDE + adds `tgthr` CLI to PATH)
 ```sh
-curl -fsSL https://tgthrapp.com/install.sh | sh
+npm i -g tgthr
 ```
 
-### Node.js (`npx`)
+Once installed globally, open any folder in TGTHR from your terminal:
 ```sh
-npx github:sychurchilly/tgthr-releases
+tgthr .
 ```
 
 ---
 
-Copyright © 2026 sychurchilly. All rights reserved.
+Copyright © 2026 TGTHR. All rights reserved.
