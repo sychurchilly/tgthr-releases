@@ -5,7 +5,7 @@
 #
 # Finds the newest TGTHR release, downloads the build for this computer, verifies the SHA-256
 # checksum recorded on the release, and puts the app in place:
-#   macOS: /Applications/TGTHR.app
+#   macOS: /Applications/TGTHR.app (falling back to ~/Applications/TGTHR.app if protected)
 #   Linux: ~/.local/bin/TGTHR.AppImage, with an entry in the applications menu
 
 set -eu
@@ -51,7 +51,7 @@ url="$(printf '%s\n' "$found" | sed -n 3p)"
 
 work="$(mktemp -d 2>/dev/null || mktemp -d -t tgthr)"
 mounted=""
-cleanup() { [ -n "$mounted" ] && hdiutil detach "$mounted" -quiet >/dev/null 2>&1 || true; rm -rf "$work"; }
+cleanup() { [ -n "$mounted" ] && { hdiutil detach "$mounted" -quiet >/dev/null 2>&1 || hdiutil detach "$mounted" -force -quiet >/dev/null 2>&1 || true; }; rm -rf "$work"; }
 trap cleanup EXIT INT TERM
 file="$work/$name"
 
@@ -60,8 +60,8 @@ curl -fL --retry 3 --progress-bar -o "$file" "$url" || fail "the download did no
 
 want="${digest#sha256:}"
 if [ "$want" != "$digest" ] && [ ${#want} -eq 64 ]; then
-  if command -v sha256sum >/dev/null 2>&1; then got="$(sha256sum "$file" | cut -d' ' -f1)"
-  elif command -v shasum >/dev/null 2>&1; then got="$(shasum -a 256 "$file" | cut -d' ' -f1)"
+  if command -v sha256sum >/dev/null 2>&1; then got="$(sha256sum "$file" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then got="$(shasum -a 256 "$file" | awk '{print $1}')"
   else got=""; fi
   if [ -n "$got" ]; then
     [ "$got" = "$want" ] || fail "the download does not match the published file, so it was not installed. Run the command again."
@@ -72,19 +72,48 @@ fi
 if [ -n "${TGTHR_INSTALL_DRYRUN:-}" ]; then say "Dry run: $name was downloaded and checked, and nothing was installed."; exit 0; fi
 
 if [ "$os" = "Darwin" ]; then
-  mounted="$(hdiutil attach "$file" -nobrowse -readonly | awk -F'\t' '/\/Volumes\// { print $NF; exit }')"
+  if pgrep -x TGTHR >/dev/null 2>&1; then
+    say "Closing running TGTHR instance..."
+    osascript -e 'tell application id "local.spark.ide" to quit' >/dev/null 2>&1 || true
+    sleep 1
+    pkill -x TGTHR >/dev/null 2>&1 || true
+  fi
+  mounted="$(hdiutil attach "$file" -nobrowse -readonly | sed -n 's/.*\(\/Volumes\/.*\)$/\1/p' | head -n 1)"
   [ -n "$mounted" ] && [ -d "$mounted/TGTHR.app" ] || fail "the disk image could not be opened."
+
+  install_mac_to() {
+    target_dir="$1"
+    mkdir -p "$target_dir" 2>/dev/null || return 1
+    target_app="$target_dir/TGTHR.app"
+    if [ -d "$target_app" ]; then
+      rm -rf "$target_app" 2>/dev/null || true
+      if [ -d "$target_app" ]; then
+        osascript -e "tell application \"Finder\" to delete POSIX file \"$target_app\"" >/dev/null 2>&1 || true
+      fi
+      [ ! -d "$target_app" ] || return 1
+    fi
+    /usr/bin/ditto "$mounted/TGTHR.app" "$target_app" 2>/dev/null || return 1
+    xattr -cr "$target_app" >/dev/null 2>&1 || true
+    codesign --force --deep --sign - "$target_app" >/dev/null 2>&1 || true
+    return 0
+  }
+
   dest="/Applications"
-  [ -w "$dest" ] || { dest="$HOME/Applications"; mkdir -p "$dest"; }
-  if pgrep -x TGTHR >/dev/null 2>&1; then fail "TGTHR is open. Quit it and run the command again."; fi
-  rm -rf "$dest/TGTHR.app"
-  cp -R "$mounted/TGTHR.app" "$dest/"
+  if ! install_mac_to "/Applications"; then
+    dest="$HOME/Applications"
+    install_mac_to "$dest" || fail "could not copy TGTHR.app to /Applications or ~/Applications."
+    if [ -d "/Applications/TGTHR.app" ]; then
+      say "Note: macOS App Management protected /Applications/TGTHR.app, so the newest TGTHR was installed in $dest/TGTHR.app."
+    fi
+  fi
+
   for oldapp in "/Applications/Spark.app" "$HOME/Applications/Spark.app"; do
     if [ -d "$oldapp" ] && [ "$(defaults read "$oldapp/Contents/Info" CFBundleIdentifier 2>/dev/null || true)" = "local.spark.ide" ]; then rm -rf "$oldapp" 2>/dev/null || true; fi
   done
-  if [ "$dest" != "/Applications" ] && [ -d "/Applications/TGTHR.app" ]; then say "Note: an older TGTHR is also in /Applications. Remove it so the new one is the one that opens."; fi
-  xattr -cr "$dest/TGTHR.app" >/dev/null 2>&1 || true
-  say "Done. TGTHR is in $dest. Open it from there or from Spotlight."
+  say "Done. TGTHR is installed in $dest/TGTHR.app."
+  if [ -z "${CI:-}" ] && [ -z "${TGTHR_NO_LAUNCH:-}" ]; then
+    open "$dest/TGTHR.app" >/dev/null 2>&1 || true
+  fi
 else
   bin="$HOME/.local/bin"
   apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"

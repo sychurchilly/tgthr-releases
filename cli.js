@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-// Official TGTHR CLI (`npx tgthr` and `npm i -g tgthr`).
+// Official TGTHR CLI (`npx -y tgthr@latest` and `npm i -g tgthr`).
 // - `npx tgthr` or `tgthr install` / `tgthr update`: downloads the newest verified TGTHR IDE
-//   release for this OS & CPU, verifies its SHA-256 checksum, and installs it.
+//   release for this OS & CPU, verifies its SHA-256 checksum, installs it cleanly, and opens it.
 // - When installed globally (`npm i -g tgthr`), `tgthr <folder>` (e.g. `tgthr .`) opens that
 //   project in TGTHR IDE if TGTHR is already installed, or installs TGTHR first if not found.
 
@@ -17,6 +17,7 @@ const { execFileSync, spawn, spawnSync } = require('child_process');
 const REPO = 'sychurchilly/tgthr-releases';
 const args = process.argv.slice(2);
 const DRY_RUN = Boolean(process.env.TGTHR_INSTALL_DRYRUN || args.includes('--dry-run'));
+const NO_LAUNCH = Boolean(process.env.CI || process.env.TGTHR_NO_LAUNCH || args.includes('--no-launch'));
 
 if (args.includes('--version') || args.includes('-v')) {
   console.log(require('./package.json').version);
@@ -28,7 +29,7 @@ if (args.includes('--help') || args.includes('-h')) {
     'TGTHR IDE — https://tgthrapp.com',
     '',
     'Usage:',
-    '  npx tgthr              Download, verify, and install TGTHR IDE',
+    '  npx -y tgthr@latest    Download, verify, install, and launch TGTHR IDE',
     '  npm i -g tgthr         Install TGTHR IDE + add `tgthr` command to PATH',
     '  tgthr .                Open current folder in TGTHR IDE',
     '  tgthr install          Download and install the newest TGTHR release',
@@ -47,17 +48,29 @@ function findInstalledApp() {
     }
   } else if (process.platform === 'darwin') {
     const candidates = [
-      '/Applications/TGTHR.app/Contents/MacOS/TGTHR',
-      path.join(os.homedir(), 'Applications', 'TGTHR.app', 'Contents', 'MacOS', 'TGTHR'),
+      '/Applications/TGTHR.app',
+      path.join(os.homedir(), 'Applications', 'TGTHR.app'),
     ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
+    for (const appBundle of candidates) {
+      if (fs.existsSync(path.join(appBundle, 'Contents', 'MacOS', 'TGTHR'))) return appBundle;
     }
   } else if (process.platform === 'linux') {
     const p = path.join(os.homedir(), '.local', 'bin', 'TGTHR.AppImage');
     if (fs.existsSync(p)) return p;
   }
   return null;
+}
+
+function launchInstalledApp(appPath, folderArg) {
+  const extra = folderArg ? [path.resolve(folderArg)] : [];
+  if (process.platform === 'darwin') {
+    const openArgs = extra.length ? ['-a', appPath, '--args', ...extra] : ['-a', appPath];
+    const child = spawn('/usr/bin/open', openArgs, { detached: true, stdio: 'ignore' });
+    child.unref();
+    return;
+  }
+  const child = spawn(appPath, extra, { detached: true, stdio: 'ignore', windowsHide: true });
+  child.unref();
 }
 
 function fail(msg) {
@@ -178,7 +191,99 @@ function sha256File(filePath) {
   });
 }
 
-async function runInstaller() {
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function quitRunningMacApp() {
+  try {
+    const running = spawnSync('/usr/bin/pgrep', ['-x', 'TGTHR'], { stdio: 'ignore' });
+    if (running.status !== 0) return;
+    console.log('Closing running TGTHR instance...');
+    spawnSync('/usr/bin/osascript', ['-e', 'tell application id "local.spark.ide" to quit'], { stdio: 'ignore', timeout: 4000 });
+    for (let i = 0; i < 10; i++) {
+      if (spawnSync('/usr/bin/pgrep', ['-x', 'TGTHR'], { stdio: 'ignore' }).status !== 0) return;
+      sleepSync(250);
+    }
+    spawnSync('/usr/bin/pkill', ['-x', 'TGTHR'], { stdio: 'ignore' });
+    sleepSync(300);
+  } catch {}
+}
+
+function tryInstallMacBundle(srcApp, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  const destApp = path.join(destDir, 'TGTHR.app');
+
+  if (fs.existsSync(destApp)) {
+    try {
+      fs.rmSync(destApp, { recursive: true, force: true });
+    } catch {}
+    // On macOS Ventura/Sonoma/Sequoia+, App Management TCC can block Terminal from unlinking an
+    // existing .app inside /Applications (EPERM). Delegate moving the old bundle to Finder first.
+    if (fs.existsSync(destApp)) {
+      try {
+        execFileSync('/usr/bin/osascript', [
+          '-e',
+          `tell application "Finder" to delete POSIX file ${JSON.stringify(destApp)}`,
+        ], { stdio: 'ignore', timeout: 8000 });
+      } catch {}
+    }
+    if (fs.existsSync(destApp)) {
+      throw new Error(`macOS blocked replacing ${destApp}`);
+    }
+  }
+
+  // Use /usr/bin/ditto (Apple's native bundle copier) so Electron Framework symlinks & signatures stay intact.
+  execFileSync('/usr/bin/ditto', [srcApp, destApp], { stdio: 'ignore' });
+  try { execFileSync('/usr/bin/xattr', ['-cr', destApp], { stdio: 'ignore' }); } catch {}
+  try { execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', destApp], { stdio: 'ignore' }); } catch {}
+  return destApp;
+}
+
+function installMacDmg(dmgPath, targetFolderArg) {
+  quitRunningMacApp();
+  const attach = execFileSync('/usr/bin/hdiutil', ['attach', dmgPath, '-nobrowse', '-readonly'], { encoding: 'utf8' });
+  let mounted = '';
+  for (const line of attach.split(/\r?\n/)) {
+    const m = /(\/Volumes\/.+)$/.exec(line.trim());
+    if (m) {
+      mounted = m[1].trim();
+      if (fs.existsSync(path.join(mounted, 'TGTHR.app'))) break;
+    }
+  }
+  const srcApp = mounted ? path.join(mounted, 'TGTHR.app') : '';
+  if (!srcApp || !fs.existsSync(srcApp)) {
+    if (mounted) {
+      try { execFileSync('/usr/bin/hdiutil', ['detach', mounted, '-quiet'], { stdio: 'ignore' }); } catch {}
+    }
+    fail('Could not open the downloaded disk image.');
+  }
+
+  try {
+    let installedApp = '';
+    try {
+      installedApp = tryInstallMacBundle(srcApp, '/Applications');
+    } catch {
+      const userApps = path.join(os.homedir(), 'Applications');
+      installedApp = tryInstallMacBundle(srcApp, userApps);
+      if (fs.existsSync('/Applications/TGTHR.app')) {
+        console.log('Note: macOS App Management protected /Applications/TGTHR.app, so the newest TGTHR was installed in ~/Applications/TGTHR.app.');
+      }
+    }
+    console.log(`Done. TGTHR is installed at ${installedApp}.`);
+    if (!NO_LAUNCH) {
+      try { launchInstalledApp(installedApp, targetFolderArg); } catch {}
+    }
+  } finally {
+    try {
+      execFileSync('/usr/bin/hdiutil', ['detach', mounted, '-quiet'], { stdio: 'ignore' });
+    } catch {
+      try { execFileSync('/usr/bin/hdiutil', ['detach', mounted, '-force', '-quiet'], { stdio: 'ignore' }); } catch {}
+    }
+  }
+}
+
+async function runInstaller(targetFolderArg) {
   const suffix = detectTargetSuffix();
   console.log('Looking for the newest TGTHR release...');
   let release;
@@ -221,31 +326,7 @@ async function runInstaller() {
       if (r.status === 0) console.log('Done. TGTHR is in the Start menu.');
       else console.log('Installer closed before finishing.');
     } else if (process.platform === 'darwin') {
-      const attach = execFileSync('hdiutil', ['attach', filePath, '-nobrowse', '-readonly'], { encoding: 'utf8' });
-      const volLine = attach.split('\n').find((l) => l.includes('/Volumes/'));
-      const mounted = volLine ? volLine.split('\t').pop().trim() : '';
-      if (!mounted || !fs.existsSync(path.join(mounted, 'TGTHR.app'))) {
-        fail('Could not open the downloaded disk image.');
-      }
-      try {
-        let dest = '/Applications';
-        try {
-          fs.accessSync(dest, fs.constants.W_OK);
-        } catch {
-          dest = path.join(os.homedir(), 'Applications');
-          fs.mkdirSync(dest, { recursive: true });
-        }
-        fs.rmSync(path.join(dest, 'TGTHR.app'), { recursive: true, force: true });
-        execFileSync('cp', ['-R', path.join(mounted, 'TGTHR.app'), `${dest}/`]);
-        try {
-          execFileSync('xattr', ['-cr', path.join(dest, 'TGTHR.app')], { stdio: 'ignore' });
-        } catch {}
-        console.log(`Done. TGTHR is in ${dest}.`);
-      } finally {
-        try {
-          execFileSync('hdiutil', ['detach', mounted, '-quiet'], { stdio: 'ignore' });
-        } catch {}
-      }
+      installMacDmg(filePath, targetFolderArg);
     } else {
       const binDir = path.join(os.homedir(), '.local', 'bin');
       fs.mkdirSync(binDir, { recursive: true });
@@ -253,6 +334,9 @@ async function runInstaller() {
       fs.copyFileSync(filePath, targetBin);
       fs.chmodSync(targetBin, 0o755);
       console.log(`Done. Installed to ${targetBin}`);
+      if (!NO_LAUNCH) {
+        try { launchInstalledApp(targetBin, targetFolderArg); } catch {}
+      }
     }
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
@@ -267,14 +351,12 @@ if (require.main === module) {
 
   // If user passed a folder path (e.g. `tgthr .`) and TGTHR is already installed, launch it!
   if (targetPathArg) {
-    const exe = findInstalledApp();
-    if (exe) {
-      const resolved = path.resolve(targetPathArg);
-      const child = spawn(exe, [resolved], { detached: true, stdio: 'ignore', windowsHide: true });
-      child.unref();
+    const appPath = findInstalledApp();
+    if (appPath) {
+      launchInstalledApp(appPath, targetPathArg);
       process.exit(0);
     }
   }
 
-  runInstaller().catch((err) => fail(err.message || String(err)));
+  runInstaller(targetPathArg || '').catch((err) => fail(err.message || String(err)));
 }
