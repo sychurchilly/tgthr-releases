@@ -10,6 +10,7 @@ on:
       - 'cli.js'
       - 'postinstall.js'
       - 'package.json'
+      - '.github/workflows/publish-npm.yml'
 
 permissions:
   contents: read
@@ -25,7 +26,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Update npm for OIDC Trusted Publishing support
         run: npm install -g npm@latest
@@ -36,30 +36,20 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           ver="${TAG#v}"
-          node -e '
+          VER="$ver" node -e '
             const fs = require("fs");
             const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
             p.version = process.env.VER;
             fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");
-          ' VER="$ver"
+          '
 
-      - name: Publish to npm if version not yet published
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish to npm via OIDC Trusted Publisher
         run: |
+          rm -f ~/.npmrc .npmrc
           pkg_ver=$(node -p "require('./package.json').version")
           published=$(npm view "tgthr@$pkg_ver" version 2>/dev/null || true)
           if [ "$published" = "$pkg_ver" ]; then
             echo "tgthr@$pkg_ver is already published on npm."
             exit 0
           fi
-          if [ -n "$NODE_AUTH_TOKEN" ]; then
-            npm publish --provenance --access public
-          else
-            # Supports npm Trusted Publishing (OIDC) with zero stored secrets when linked on npmjs.com
-            unset NODE_AUTH_TOKEN
-            npm publish --provenance --access public || {
-              echo "Note: Link sychurchilly/tgthr-releases (publish-npm.yml) under Trusted Publishers on https://www.npmjs.com/package/tgthr/access or add NPM_TOKEN secret."
-              exit 0
-            }
-          fi
+          npm publish --provenance --access public
