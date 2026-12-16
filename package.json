@@ -1,6 +1,6 @@
 {
   "name": "tgthr",
-  "version": "0.35.5",
+  "version": "0.40.4",
   "description": "Install and launch TGTHR IDE from your terminal (https://tgthrapp.com)",
   "keywords": [
     "tgthr",
@@ -18,12 +18,8 @@
   "bin": {
     "tgthr": "cli.js"
   },
-  "scripts": {
-    "postinstall": "node postinstall.js"
-  },
   "files": [
     "cli.js",
-    "postinstall.js",
     "README.md"
   ],
   "engines": {

@@ -8,7 +8,6 @@ on:
     branches: [main]
     paths:
       - 'cli.js'
-      - 'postinstall.js'
       - 'package.json'
       - '.github/workflows/publish-npm.yml'
 
@@ -30,26 +29,41 @@ jobs:
       - name: Update npm for OIDC Trusted Publishing support
         run: npm install -g npm@latest
 
-      - name: Sync version with latest release tag (if triggered by release)
-        if: github.event_name == 'release'
+      - name: Sync version with latest release tag
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          REL_TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ver="${TAG#v}"
-          VER="$ver" node -e '
-            const fs = require("fs");
-            const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            p.version = process.env.VER;
-            fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");
-          '
+          tag="$REL_TAG"
+          if [ -z "$tag" ]; then
+            tag=$(gh release view --repo "${{ github.repository }}" --json tagName --jq '.tagName' 2>/dev/null || true)
+          fi
+          if [ -n "$tag" ]; then
+            ver="${tag#v}"
+            VER="$ver" node -e '
+              const fs = require("fs");
+              const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              p.version = process.env.VER;
+              fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");
+            '
+          fi
 
-      - name: Publish to npm via OIDC Trusted Publisher
+      - name: Publish to npm via OIDC Trusted Publisher or NPM_TOKEN
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           rm -f ~/.npmrc .npmrc
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > ~/.npmrc
+          fi
           pkg_ver=$(node -p "require('./package.json').version")
           published=$(npm view "tgthr@$pkg_ver" version 2>/dev/null || true)
           if [ "$published" = "$pkg_ver" ]; then
             echo "tgthr@$pkg_ver is already published on npm."
             exit 0
           fi
-          npm publish --provenance --access public
+          if npm publish --provenance --access public; then
+            exit 0
+          fi
+          echo "Direct npm publish returned an error; attempting npm stage publish..."
+          npm stage publish --provenance --access public

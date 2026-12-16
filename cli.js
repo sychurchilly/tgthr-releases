@@ -141,6 +141,41 @@ function getJson(url) {
   });
 }
 
+function resolveViaRedirect(suffix) {
+  return new Promise((resolve, reject) => {
+    https
+      .get(
+        `https://github.com/${REPO}/releases/latest`,
+        { headers: { 'User-Agent': 'tgthr-cli' } },
+        (res) => {
+          res.resume();
+          const loc = String(res.headers.location || '');
+          const m = /\/releases\/tag\/(v?([0-9]+\.[0-9]+\.[0-9]+[^/?#]*))/.exec(loc);
+          if (!m) return reject(new Error('Could not resolve latest release tag'));
+          const tag = m[1];
+          const ver = m[2];
+          let assetName = '';
+          if (suffix === '-win-arm64.exe' || suffix === '-win-x64.exe') {
+            assetName = `TGTHR-Setup-${ver}${suffix}`;
+          } else {
+            assetName = `TGTHR-${ver}${suffix}`;
+          }
+          resolve({
+            tag_name: tag,
+            assets: [
+              {
+                name: assetName,
+                size: 0,
+                browser_download_url: `https://github.com/${REPO}/releases/download/${tag}/${assetName}`,
+              },
+            ],
+          });
+        }
+      )
+      .on('error', reject);
+  });
+}
+
 function downloadFile(url, dest, expectedSize) {
   return new Promise((resolve, reject) => {
     const request = (targetUrl) => {
@@ -290,7 +325,11 @@ async function runInstaller(targetFolderArg) {
   try {
     release = await getJson(`https://api.github.com/repos/${REPO}/releases/latest`);
   } catch (e) {
-    fail(`Could not reach the release server (${e.message}).`);
+    try {
+      release = await resolveViaRedirect(suffix);
+    } catch {
+      fail(`Could not reach the release server (${e.message}).`);
+    }
   }
 
   const asset = (release.assets || []).find((a) => String(a.name || '').endsWith(suffix));
